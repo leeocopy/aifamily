@@ -21,6 +21,7 @@ const FALLBACK_MODELS = [
   "gemini-3.7-flash",
 ];
 const IMAGE_GENERATION_MODELS = [
+  "gemini-nano-banana-2.1",
   "gemini-3.1-flash-image",
   "gemini-2.5-flash-image",
   "gemini-3-pro-image",
