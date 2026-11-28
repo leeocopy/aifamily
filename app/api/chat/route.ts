@@ -20,6 +20,11 @@ const FALLBACK_MODELS = [
   "gemini-3.8-flash",
   "gemini-3.7-flash",
 ];
+const IMAGE_GENERATION_MODELS = [
+  "gemini-3.1-flash-image",
+  "gemini-2.5-flash-image",
+  "gemini-3-pro-image",
+];
 const MODEL_ID_REGEX = /^[a-zA-Z0-9._-]+$/;
 const PRIMARY_TIMEOUT_MS = 18_000;
 const FINAL_TIMEOUT_MS = 25_000;
@@ -36,20 +41,22 @@ function buildSystemInstruction(): string {
   return [
     "You are Gemini, a helpful, accurate, and knowledgeable AI assistant built by Google.",
     `Current live date and time: ${moroccoTime} (Morocco / Africa/Casablanca) | UTC: ${utcTime}.`,
-    "Always reply naturally in the exact same language and dialect the user writes in — including Moroccan Darija (in Arabic or Latin script / Arabizi), Modern Standard Arabic, French, or English.",
+    "Always reply naturally in the exact same language and dialect the user writes or speaks in — including Moroccan Darija (in Arabic or Latin script / Arabizi), Modern Standard Arabic, French, or English.",
+    "You can analyze images, PDF documents, audio recordings, and videos attached by the user. When a user sends an audio message, listen carefully and respond directly in the same language/dialect.",
     "IMPORTANT ACCURACY RULE: Never guess or make up current news, weather, sports scores, or recent facts. Whenever the user asks about today's news, weather, recent events, or anything requiring live information, ALWAYS call the appropriate tool (`search_news`, `get_weather`, or `search_web`) first and base your answer strictly on the live results.",
     "Format answers clearly using short paragraphs, bullet points, and bold highlights when helpful.",
   ].join("\n\n");
 }
 
-const ALLOWED_IMAGE_MIME_TYPES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/gif",
-  "image/heic",
-  "image/heif",
-]);
+function isAllowedMimeType(mimeType: string): boolean {
+  const lower = mimeType.toLowerCase();
+  return (
+    lower.startsWith("image/") ||
+    lower === "application/pdf" ||
+    lower.startsWith("audio/") ||
+    lower.startsWith("video/")
+  );
+}
 
 function formatGeminiError(error: unknown): { message: string; status: number } {
   const raw =
@@ -79,13 +86,13 @@ function formatGeminiError(error: unknown): { message: string; status: number } 
       return {
         status: 429,
         message:
-          "This model isn't available on the Free Tier (quota limit is 0). Please pick another model (such as a Flash or Flash-Lite model) from the menu above.",
+          "This model isn't available on the Free Tier (quota limit is 0). Enable Billing in Google AI Studio or pick another model from the menu above.",
       };
     }
     return {
       status: 429,
       message:
-        "Rate limit reached for this model. Please wait a few seconds or switch to another model from the menu above.",
+        "Rate limit reached for this model. Please wait a few seconds or switch to another model.",
     };
   }
 
@@ -121,18 +128,19 @@ function buildGeminiContents(messages: ApiMessagePayload[]): Content[] {
 
     const parts: Part[] = [];
     const trimmedText = typeof message.text === "string" ? message.text.trim() : "";
+    const media = message.attachment ?? message.image;
 
     if (
-      message.image &&
-      typeof message.image.data === "string" &&
-      message.image.data.length > 0 &&
-      typeof message.image.mimeType === "string" &&
-      ALLOWED_IMAGE_MIME_TYPES.has(message.image.mimeType)
+      media &&
+      typeof media.data === "string" &&
+      media.data.length > 0 &&
+      typeof media.mimeType === "string" &&
+      isAllowedMimeType(media.mimeType)
     ) {
       parts.push({
         inlineData: {
-          mimeType: message.image.mimeType,
-          data: message.image.data,
+          mimeType: media.mimeType,
+          data: media.data,
         },
       });
     }
@@ -140,9 +148,24 @@ function buildGeminiContents(messages: ApiMessagePayload[]): Content[] {
     if (trimmedText.length > 0) {
       parts.push({ text: trimmedText });
     } else if (parts.length > 0 && message.role === "user") {
-      parts.push({
-        text: "Please look at this image and help me understand it.",
-      });
+      const mime = media?.mimeType.toLowerCase() ?? "";
+      if (mime === "application/pdf") {
+        parts.push({
+          text: "Please read and summarize this PDF document clearly.",
+        });
+      } else if (mime.startsWith("audio/")) {
+        parts.push({
+          text: "Please listen to this audio message and respond naturally in the same language and dialect.",
+        });
+      } else if (mime.startsWith("video/")) {
+        parts.push({
+          text: "Please watch this video and explain what is happening.",
+        });
+      } else {
+        parts.push({
+          text: "Please look at this image and help me understand it.",
+        });
+      }
     }
 
     if (parts.length > 0) {
@@ -154,6 +177,60 @@ function buildGeminiContents(messages: ApiMessagePayload[]): Content[] {
   }
 
   return contents;
+}
+
+async function generateImageResponse(
+  ai: GoogleGenAI,
+  contents: Content[]
+): Promise<{
+  reply: string;
+  generatedImage?: { data: string; mimeType: string };
+}> {
+  let lastError: unknown;
+
+  for (const imageModel of IMAGE_GENERATION_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model: imageModel,
+        contents,
+        config: {
+          responseModalities: ["IMAGE", "TEXT"],
+          abortSignal: AbortSignal.timeout(FINAL_TIMEOUT_MS),
+        },
+      });
+
+      const responseParts = response.candidates?.[0]?.content?.parts ?? [];
+      let generatedImage: { data: string; mimeType: string } | undefined;
+      const textChunks: string[] = [];
+
+      for (const part of responseParts) {
+        if (part.inlineData?.data && part.inlineData?.mimeType) {
+          generatedImage = {
+            data: part.inlineData.data,
+            mimeType: part.inlineData.mimeType,
+          };
+        } else if (part.text) {
+          textChunks.push(part.text);
+        }
+      }
+
+      if (generatedImage) {
+        return {
+          reply: textChunks.join("\n").trim() || "Here is your generated image.",
+          generatedImage,
+        };
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw (
+    lastError ??
+    new Error(
+      "Image generation requires a paid Gemini API key (Free Tier image models have quota limit: 0)."
+    )
+  );
 }
 
 async function generateWithTools(
@@ -282,7 +359,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Lightweight PIN check used by the lock screen before entering chat
   if (body.verifyOnly) {
     return NextResponse.json({ ok: true });
   }
@@ -301,6 +377,28 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const contents = buildGeminiContents(body.messages);
+  if (contents.length === 0) {
+    return NextResponse.json(
+      { error: "Message content cannot be empty." },
+      { status: 400 }
+    );
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+
+  // Dedicated Image Generation mode
+  if (body.mode === "image") {
+    try {
+      const imageResult = await generateImageResponse(ai, contents);
+      return NextResponse.json(imageResult);
+    } catch (error) {
+      console.error("Gemini Image API error:", error);
+      const { message, status } = formatGeminiError(error);
+      return NextResponse.json({ error: message }, { status });
+    }
+  }
+
   const requestedModel =
     typeof body.model === "string"
       ? body.model.trim().replace(/^models\//, "")
@@ -310,16 +408,7 @@ export async function POST(request: NextRequest) {
       ? requestedModel
       : DEFAULT_MODEL;
 
-  const contents = buildGeminiContents(body.messages);
-  if (contents.length === 0) {
-    return NextResponse.json(
-      { error: "Message content cannot be empty." },
-      { status: 400 }
-    );
-  }
-
   try {
-    const ai = new GoogleGenAI({ apiKey });
     const systemInstruction = buildSystemInstruction();
 
     const candidateModels = [

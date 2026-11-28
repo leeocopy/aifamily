@@ -1,9 +1,18 @@
-export interface ImageAttachment {
-  /** Pure base64-encoded image data (without data URL prefix) */
+export type MediaKind = "image" | "pdf" | "audio" | "video";
+
+export interface MediaAttachment {
+  /** Pure base64-encoded file data (without data URL prefix) */
   data: string;
-  /** Valid image MIME type, e.g. image/jpeg, image/png, image/webp */
+  /** Valid MIME type, e.g. image/jpeg, application/pdf, audio/webm, video/mp4 */
   mimeType: string;
+  /** Original filename for display */
+  name?: string;
+  /** Media category for UI rendering */
+  kind: MediaKind;
 }
+
+/** @deprecated Use MediaAttachment */
+export type ImageAttachment = MediaAttachment;
 
 export interface GroundingSource {
   title: string;
@@ -14,14 +23,27 @@ export interface ChatMessage {
   id: string;
   role: "user" | "model";
   text: string;
-  image?: ImageAttachment;
+  /** Backwards-compatible legacy image field */
+  image?: { data: string; mimeType: string };
+  /** Multimodal attachment (image, PDF, audio, or video) */
+  attachment?: MediaAttachment;
+  /** AI-generated image returned by the model */
+  generatedImage?: { data: string; mimeType: string };
   sources?: GroundingSource[];
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+  updatedAt: number;
 }
 
 export interface ApiMessagePayload {
   role: "user" | "model";
   text: string;
-  image?: ImageAttachment;
+  image?: { data: string; mimeType: string };
+  attachment?: MediaAttachment;
 }
 
 export interface ModelOption {
@@ -39,12 +61,14 @@ export interface ChatRequestBody {
   pin?: string;
   verifyOnly?: boolean;
   model?: string;
+  mode?: "chat" | "image";
   messages?: ApiMessagePayload[];
 }
 
 export interface ChatResponseBody {
   ok?: boolean;
   reply?: string;
+  generatedImage?: { data: string; mimeType: string };
   sources?: GroundingSource[];
   error?: string;
 }
