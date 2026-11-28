@@ -179,6 +179,58 @@ function buildGeminiContents(messages: ApiMessagePayload[]): Content[] {
   return contents;
 }
 
+async function generateFreeFallbackImage(
+  ai: GoogleGenAI,
+  userPrompt: string
+): Promise<{ data: string; mimeType: string }> {
+  let englishPrompt = userPrompt.trim();
+
+  // Translate Darija/Arabic/French into a clear English image prompt using Gemini Flash Lite
+  try {
+    const translated = await ai.models.generateContent({
+      model: "gemini-3.5-flash-lite",
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: `Translate and refine this image request into a concise, vivid English image-generation prompt (max 30 words, output ONLY the English prompt, no quotes):\n\n${userPrompt}`,
+            },
+          ],
+        },
+      ],
+      config: { abortSignal: AbortSignal.timeout(8_000) },
+    });
+    const candidate = translated.text?.trim();
+    if (candidate && candidate.length > 2) {
+      englishPrompt = candidate;
+    }
+  } catch {
+    // Fall back to raw prompt
+  }
+
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(englishPrompt)}?width=768&height=768&nologo=true&seed=${seed}`;
+
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(25_000),
+    headers: { "User-Agent": "FamilyAI/1.0" },
+  });
+
+  if (!res.ok) {
+    throw new Error(`Image generator returned HTTP ${res.status}`);
+  }
+
+  const contentType = (res.headers.get("content-type") || "image/jpeg").split(";")[0];
+  if (!contentType.startsWith("image/")) {
+    throw new Error("Image generator did not return a valid image.");
+  }
+
+  const arrayBuffer = await res.arrayBuffer();
+  const base64 = Buffer.from(arrayBuffer).toString("base64");
+  return { data: base64, mimeType: contentType };
+}
+
 async function generateImageResponse(
   ai: GoogleGenAI,
   contents: Content[]
@@ -186,8 +238,15 @@ async function generateImageResponse(
   reply: string;
   generatedImage?: { data: string; mimeType: string };
 }> {
-  let lastError: unknown;
+  // Extract the latest user text prompt
+  const lastUser = [...contents].reverse().find((c) => c.role === "user");
+  const promptText =
+    lastUser?.parts
+      ?.map((p) => p.text ?? "")
+      .join(" ")
+      .trim() || "A beautiful scenic landscape";
 
+  // 1. Try Gemini native image models first (works automatically if Billing is enabled)
   for (const imageModel of IMAGE_GENERATION_MODELS) {
     try {
       const response = await ai.models.generateContent({
@@ -195,7 +254,7 @@ async function generateImageResponse(
         contents,
         config: {
           responseModalities: ["IMAGE", "TEXT"],
-          abortSignal: AbortSignal.timeout(FINAL_TIMEOUT_MS),
+          abortSignal: AbortSignal.timeout(12_000),
         },
       });
 
@@ -220,17 +279,17 @@ async function generateImageResponse(
           generatedImage,
         };
       }
-    } catch (err) {
-      lastError = err;
+    } catch {
+      // Fall through to next model / free fallback
     }
   }
 
-  throw (
-    lastError ??
-    new Error(
-      "Image generation requires a paid Gemini API key (Free Tier image models have quota limit: 0)."
-    )
-  );
+  // 2. Automatic Free Tier fallback so image generation works even without Billing
+  const fallbackImage = await generateFreeFallbackImage(ai, promptText);
+  return {
+    reply: "",
+    generatedImage: fallbackImage,
+  };
 }
 
 async function generateWithTools(
