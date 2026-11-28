@@ -59,6 +59,42 @@ export const WEB_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ["query"],
     },
   },
+  {
+    name: "generate_image",
+    description:
+      "Generate an image whenever the user asks to create, draw, or make a picture/photo (e.g. in Darija 'gad lia tswra', 'bghit tswra', Arabic 'صاوب تصويرة', French 'crée une image', English 'generate an image'). Always use the full conversation context to write a detailed, vivid English prompt.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: {
+          type: Type.STRING,
+          description:
+            "Detailed, vivid English description of the image to generate (e.g. 'A realistic Moroccan football player kicking a soccer ball in a bright stadium, photorealistic, high detail').",
+        },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
+    name: "create_pdf",
+    description:
+      "Create a downloadable PDF document whenever the user asks to generate, create, or export a PDF (e.g. 'gad lia pdf', 'صاوب PDF', 'crée un PDF', 'make a PDF'). Write the complete, well-structured document in the user's language.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: "Clean title for the PDF document.",
+        },
+        content: {
+          type: Type.STRING,
+          description:
+            "Complete, well-formatted Markdown content of the PDF document (headings, bullet points, paragraphs) in the user's language.",
+        },
+      },
+      required: ["title", "content"],
+    },
+  },
 ];
 
 function decodeXmlEntities(input: string): string {

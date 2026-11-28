@@ -550,7 +550,7 @@ export function ChatApp() {
 
       const data = (await response.json().catch(() => ({}))) as ChatResponseBody;
 
-      if (!response.ok || (!data.reply && !data.generatedImage)) {
+      if (!response.ok || (!data.reply && !data.generatedImage && !data.generatedPdf)) {
         setError(data.error ?? "Something went wrong. Please try again.");
         setMessages(messages);
         if (!existingConv) {
@@ -569,6 +569,7 @@ export function ChatApp() {
         role: "model",
         text: data.reply ?? "",
         generatedImage: data.generatedImage,
+        generatedPdf: data.generatedPdf,
         sources: data.sources,
       };
 
@@ -807,6 +808,39 @@ export function ChatApp() {
                             >
                               <Download className="h-3.5 w-3.5 text-[#D97757]" />
                               <span>Download Image</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {message.generatedPdf && (
+                          <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-[#3E3D39] bg-[#262624] p-3.5">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#D97757]/15 text-[#D97757]">
+                                <FileText className="h-5 w-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-medium text-[#FAF9F5]">
+                                  {message.generatedPdf.title}.pdf
+                                </p>
+                                <p className="text-xs text-[#9C9A92]">
+                                  Ready to save or print as PDF
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                message.generatedPdf &&
+                                exportResponseToPdf(
+                                  message.generatedPdf.content,
+                                  message.generatedPdf.title,
+                                  message.generatedImage
+                                )
+                              }
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#D97757] px-3 py-2 text-xs font-medium text-[#FAF9F5] transition hover:bg-[#E08466]"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download PDF</span>
                             </button>
                           </div>
                         )}

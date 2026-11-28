@@ -44,6 +44,7 @@ function buildSystemInstruction(): string {
     `Current live date and time: ${moroccoTime} (Morocco / Africa/Casablanca) | UTC: ${utcTime}.`,
     "Always reply naturally in the exact same language and dialect the user writes or speaks in — including Moroccan Darija (in Arabic or Latin script / Arabizi), Modern Standard Arabic, French, or English.",
     "You can analyze images, PDF documents, audio recordings, and videos attached by the user. When a user sends an audio message, listen carefully and respond directly in the same language/dialect.",
+    "TOOL USAGE: When the user asks to create/draw/make a picture or photo (even in Darija like 'gad lia tswra', 'twra deal...', 'bghit tswra'), ALWAYS call `generate_image` with a detailed English prompt using the full conversation context. When the user asks to create/make a PDF document ('gad lia pdf', 'sawb pdf', 'create a PDF'), ALWAYS call `create_pdf` with the complete formatted content.",
     "IMPORTANT ACCURACY RULE: Never guess or make up current news, weather, sports scores, or recent facts. Whenever the user asks about today's news, weather, recent events, or anything requiring live information, ALWAYS call the appropriate tool (`search_news`, `get_weather`, or `search_web`) first and base your answer strictly on the live results.",
     "Format answers clearly using short paragraphs, bullet points, and bold highlights when helpful.",
   ].join("\n\n");
@@ -234,25 +235,37 @@ async function generateFreeFallbackImage(
 
 async function generateImageResponse(
   ai: GoogleGenAI,
-  contents: Content[]
+  contents: Content[],
+  explicitEnglishPrompt?: string
 ): Promise<{
   reply: string;
   generatedImage?: { data: string; mimeType: string };
 }> {
-  // Extract the latest user text prompt
-  const lastUser = [...contents].reverse().find((c) => c.role === "user");
-  const promptText =
-    lastUser?.parts
-      ?.map((p) => p.text ?? "")
-      .join(" ")
-      .trim() || "A beautiful scenic landscape";
+  // Build context-aware prompt from recent conversation turns if no explicit prompt was provided
+  const recentContext = contents
+    .slice(-4)
+    .map((c) => {
+      const txt = c.parts?.map((p) => p.text ?? "").join(" ").trim();
+      return txt ? `${c.role}: ${txt}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
 
-  // 1. Try Gemini native image models first (works automatically if Billing is enabled)
+  const promptText =
+    explicitEnglishPrompt?.trim() ||
+    recentContext ||
+    "A beautiful scenic landscape";
+
+  const imageContents: Content[] = explicitEnglishPrompt
+    ? [{ role: "user", parts: [{ text: explicitEnglishPrompt }] }]
+    : contents;
+
+  // 1. Try Gemini native image models first (gemini-nano-banana-2.1, etc. — works automatically when Billing is enabled)
   for (const imageModel of IMAGE_GENERATION_MODELS) {
     try {
       const response = await ai.models.generateContent({
         model: imageModel,
-        contents,
+        contents: imageContents,
         config: {
           responseModalities: ["IMAGE", "TEXT"],
           abortSignal: AbortSignal.timeout(12_000),
@@ -299,10 +312,17 @@ async function generateWithTools(
   contents: Content[],
   systemInstruction: string,
   timeoutMs: number
-): Promise<{ reply: string; sources: GroundingSource[] }> {
+): Promise<{
+  reply: string;
+  sources: GroundingSource[];
+  generatedImage?: { data: string; mimeType: string };
+  generatedPdf?: { title: string; content: string };
+}> {
   const supportsFunctionCalling = model.toLowerCase().startsWith("gemini-");
   const collectedSources: GroundingSource[] = [];
   const seenUrls = new Set<string>();
+  let generatedImage: { data: string; mimeType: string } | undefined;
+  let generatedPdf: { title: string; content: string } | undefined;
 
   const addSources = (items: GroundingSource[]) => {
     for (const s of items) {
@@ -349,7 +369,7 @@ async function generateWithTools(
     const functionCalls = response.functionCalls;
     if (!functionCalls || functionCalls.length === 0) {
       const reply = response.text?.trim() ?? "";
-      return { reply, sources: collectedSources };
+      return { reply, sources: collectedSources, generatedImage, generatedPdf };
     }
 
     const modelContent = response.candidates?.[0]?.content;
@@ -357,6 +377,49 @@ async function generateWithTools(
       functionCalls.map(async (fc) => {
         const name = fc.name ?? "";
         const args = (fc.args ?? {}) as Record<string, unknown>;
+
+        if (name === "generate_image") {
+          const prompt = typeof args.prompt === "string" ? args.prompt : "";
+          try {
+            const imgRes = await generateImageResponse(ai, contents, prompt);
+            if (imgRes.generatedImage) {
+              generatedImage = imgRes.generatedImage;
+              return {
+                name,
+                id: fc.id,
+                response: { status: "success", prompt },
+              };
+            }
+          } catch (imgErr) {
+            return {
+              name,
+              id: fc.id,
+              response: {
+                error:
+                  imgErr instanceof Error
+                    ? imgErr.message
+                    : "Failed to generate image.",
+              },
+            };
+          }
+        }
+
+        if (name === "create_pdf") {
+          const title =
+            typeof args.title === "string" && args.title.trim()
+              ? args.title.trim()
+              : "Family AI Document";
+          const content = typeof args.content === "string" ? args.content : "";
+          if (content.trim()) {
+            generatedPdf = { title, content };
+            return {
+              name,
+              id: fc.id,
+              response: { status: "success", title },
+            };
+          }
+        }
+
         const result = await executeWebTool(name, args);
         addSources(result.sources);
         return {
@@ -384,7 +447,7 @@ async function generateWithTools(
     });
   }
 
-  return { reply: "", sources: collectedSources };
+  return { reply: "", sources: collectedSources, generatedImage, generatedPdf };
 }
 
 export async function POST(request: NextRequest) {
@@ -476,7 +539,12 @@ export async function POST(request: NextRequest) {
       ...FALLBACK_MODELS.filter((m) => m !== modelName),
     ];
 
-    let result: { reply: string; sources: GroundingSource[] } | null = null;
+    let result: {
+      reply: string;
+      sources: GroundingSource[];
+      generatedImage?: { data: string; mimeType: string };
+      generatedPdf?: { title: string; content: string };
+    } | null = null;
     let lastError: unknown;
 
     for (let i = 0; i < candidateModels.length; i++) {
@@ -509,7 +577,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (!result || !result.reply) {
+    if (!result || (!result.reply && !result.generatedImage && !result.generatedPdf)) {
       if (lastError) throw lastError;
       return NextResponse.json(
         { error: "Gemini returned an empty response. Please try again." },
@@ -519,6 +587,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       reply: result.reply,
+      ...(result.generatedImage ? { generatedImage: result.generatedImage } : {}),
+      ...(result.generatedPdf ? { generatedPdf: result.generatedPdf } : {}),
       ...(result.sources.length > 0 ? { sources: result.sources } : {}),
     });
   } catch (error) {

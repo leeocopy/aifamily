@@ -29,6 +29,8 @@ export interface ChatMessage {
   attachment?: MediaAttachment;
   /** AI-generated image returned by the model */
   generatedImage?: { data: string; mimeType: string };
+  /** AI-generated downloadable PDF document */
+  generatedPdf?: { title: string; content: string };
   sources?: GroundingSource[];
 }
 
@@ -69,6 +71,7 @@ export interface ChatResponseBody {
   ok?: boolean;
   reply?: string;
   generatedImage?: { data: string; mimeType: string };
+  generatedPdf?: { title: string; content: string };
   sources?: GroundingSource[];
   error?: string;
 }
