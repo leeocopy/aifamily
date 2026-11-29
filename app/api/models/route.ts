@@ -68,7 +68,12 @@ async function isModelWorking(ai: GoogleGenAI, modelId: string): Promise<boolean
       },
     });
     return Boolean(response.candidates && response.candidates.length > 0);
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : "";
+    // Keep models that are enabled on this API key but only hit a temporary 503 traffic spike
+    if (msg.includes('"code":503') || msg.includes("unavailable") || msg.includes("high demand")) {
+      return true;
+    }
     return false;
   }
 }
