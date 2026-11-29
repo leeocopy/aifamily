@@ -525,7 +525,7 @@ export function ChatApp() {
     const timeoutId = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 35_000);
+    }, 55_000);
 
     try {
       const response = await fetch("/api/chat", {

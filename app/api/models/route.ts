@@ -22,7 +22,7 @@ const EXCLUDED_KEYWORDS = [
 ];
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const PROBE_TIMEOUT_MS = 5_000;
+const PROBE_TIMEOUT_MS = 10_000;
 
 interface CachedModels {
   keyHash: string;
@@ -62,9 +62,8 @@ async function isModelWorking(ai: GoogleGenAI, modelId: string): Promise<boolean
   try {
     const response = await ai.models.generateContent({
       model: modelId,
-      contents: [{ role: "user", parts: [{ text: "1" }] }],
+      contents: [{ role: "user", parts: [{ text: "Hi" }] }],
       config: {
-        maxOutputTokens: 1,
         abortSignal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       },
     });
